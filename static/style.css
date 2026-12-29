@@ -1,1 +1,31 @@
 
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    background: #090909;
+    color: #ffffff;
+    font-family: Arial, sans-serif;
+}
+
+button {
+    background: #ff3030;
+    color: white;
+    border: none;
+    padding: 13px 22px;
+    border-radius: 9px;
+    cursor: pointer;
+}
+
+button:hover {
+    background: #cc2020;
+}
+
+.card {
+    background: #171717;
+    border: 1px solid #292929;
+    border-radius: 12px;
+    padding: 20px;
+}
