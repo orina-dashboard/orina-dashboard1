@@ -1,6 +1,10 @@
+
 import os
 import secrets
 import requests
+
+from urllib.parse import urlencode
+from datetime import timedelta
 
 from flask import (
     Flask, render_template, redirect,
@@ -9,11 +13,19 @@ from flask import (
 
 app = Flask(__name__)
 
-app.secret_key = os.environ.get("FLASK_SECRET_KEY", "change-this-key")
+# إعدادات الجلسة
+SECRET_KEY = os.environ.get("FLASK_SECRET_KEY")
+
+if not SECRET_KEY:
+    raise RuntimeError("FLASK_SECRET_KEY غير موجود في Render")
+
+app.secret_key = SECRET_KEY
 app.config["SESSION_COOKIE_SECURE"] = True
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(minutes=15)
 
+# إعدادات Discord
 CLIENT_ID = os.environ.get("DISCORD_CLIENT_ID")
 CLIENT_SECRET = os.environ.get("DISCORD_CLIENT_SECRET")
 REDIRECT_URI = os.environ.get("DISCORD_REDIRECT_URI")
@@ -32,15 +44,22 @@ def login():
         return "إعدادات Discord غير مكتملة في Render", 500
 
     state = secrets.token_urlsafe(32)
+
+    session.clear()
+    session.permanent = True
     session["oauth_state"] = state
 
+    params = {
+        "client_id": CLIENT_ID,
+        "response_type": "code",
+        "redirect_uri": REDIRECT_URI,
+        "scope": "identify",
+        "state": state
+    }
+
     discord_url = (
-        "https://discord.com/oauth2/authorize"
-        f"?client_id={CLIENT_ID}"
-        "&response_type=code"
-        f"&redirect_uri={requests.utils.quote(REDIRECT_URI, safe='')}"
-        "&scope=identify"
-        f"&state={state}"
+        "https://discord.com/oauth2/authorize?"
+        + urlencode(params)
     )
 
     return redirect(discord_url)
@@ -53,13 +72,21 @@ def callback():
 
     code = request.args.get("code")
     state = request.args.get("state")
-    saved_state = session.pop("oauth_state", None)
+    saved_state = session.get("oauth_state")
 
-    if not code or not saved_state or not state:
-        return "بيانات تسجيل الدخول ناقصة.", 400
+    if not code:
+        return "Discord لم يرسل code", 400
+
+    if not state:
+        return "Discord لم يرسل state", 400
+
+    if not saved_state:
+        return "جلسة الموقع لم تُحفظ. حاول تسجيل الدخول من جديد.", 400
 
     if not secrets.compare_digest(state, saved_state):
-        return "طلب تسجيل دخول غير صالح.", 400
+        return "رمز التحقق غير متطابق. حاول تسجيل الدخول من جديد.", 400
+
+    session.pop("oauth_state", None)
 
     try:
         token_response = requests.post(
@@ -71,13 +98,11 @@ def callback():
                 "code": code,
                 "redirect_uri": REDIRECT_URI
             },
-            headers={
-                "Content-Type": "application/x-www-form-urlencoded"
-            },
             timeout=15
         )
 
         token_response.raise_for_status()
+
         access_token = token_response.json()["access_token"]
 
         user_response = requests.get(
@@ -92,6 +117,7 @@ def callback():
         user = user_response.json()
 
         session.clear()
+        session.permanent = True
         session["user"] = {
             "id": user["id"],
             "username": user["username"],
@@ -100,8 +126,13 @@ def callback():
 
         return redirect(url_for("dashboard"))
 
-    except requests.RequestException:
+    except requests.RequestException as error:
+        app.logger.exception("Discord OAuth request failed")
         return "حدث خطأ أثناء الاتصال بـ Discord. حاول مرة أخرى.", 502
+
+    except (KeyError, ValueError):
+        app.logger.exception("Invalid Discord response")
+        return "وصل رد غير مكتمل من Discord.", 502
 
 
 @app.route("/dashboard")
